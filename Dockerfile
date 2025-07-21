@@ -48,50 +48,61 @@ ENV PATH=${POETRY_HOME}/bin:${PIPX_BIN_DIR}:${PATH}
 
 RUN \
     useradd "${USER_NAME}" --shell /bin/bash --create-home --home-dir "${USER_DIRECTORY}" \
-    && mkdir -p "${PROJECT_DIRECTORY}" "${DATA_DIRECTORY}" "${OPT_DIRECTORY}" "${POETRY_CACHE_DIR}" "${PIPX_HOME}" "${POETRY_HOME}" "${VENV_DIRECTORY}" "${PIPX_BIN_DIR}"\
+    && mkdir -p "${PROJECT_DIRECTORY}" "${DATA_DIRECTORY}" "${OPT_DIRECTORY}" "${POETRY_CACHE_DIR}" "${PIPX_HOME}" "${POETRY_HOME}" "${VENV_DIRECTORY}" "${PIPX_BIN_DIR}" \
     && chown -R "${USER_NAME}:${USER_NAME}" "${PROJECT_DIRECTORY}" "${DATA_DIRECTORY}" "${USER_DIRECTORY}" "${OPT_DIRECTORY}" \
     && chmod -R 755 "${PROJECT_DIRECTORY}" "${DATA_DIRECTORY}" "${USER_DIRECTORY}" "${OPT_DIRECTORY}"
 
-
-# Update System
-# Install system packages required by Python packages
-# We include:
-# - curl + wget, for debugging or downloading files
-# - nano, for debugging & a minimal editor
-# - git, so that pre-commit can be installed and run
-# - tree, so that the project structure can be viewed in the container
-# - netcat, to do network debugging
-# - openssh-client, to be able to do git operations over ssh & also scp for backup-and-restore operations
-# - build-essential, meta-packages that are essential to compile software including gcc, g++, make, etc.
-# - pkg-config, to manage compile and link flags for libraries
-# BuildKit logic to cache apt packages
-# - https://vsupalov.com/buildkit-cache-mount-dockerfile/
-# - https://github.com/moby/buildkit/blob/master/frontend/dockerfile/docs/reference.md#run---mounttypecache
-# - https://stackoverflow.com/a/72851168
-RUN rm -f /etc/apt/apt.conf.d/docker-clean; echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
-RUN \
-    python3 -m pip install --upgrade pip==${PIP_VERSION} && \
-    apt-get update --quiet && \
-    apt-get install --yes --quiet --no-install-recommends \
-    build-essential \
-    pkg-config \
-    nano \
-    curl \
-    wget \
-    git \
-    tree \
-    openssh-client \
+# Update System, install Python tools, and OS dependencies (including samtools prerequisites)
+RUN python3 -m pip install --upgrade pip==${PIP_VERSION} \
+    && apt-get update --quiet \
+    && apt-get install --yes --quiet --no-install-recommends \
+        build-essential \
+        pkg-config \
+        nano \
+        curl \
+        wget \
+        git \
+        tree \
+        openssh-client \
+        autoconf \
+        automake \
+        cmake \
+        clang \
+        zlib1g-dev \
+        libbz2-dev \
+        liblzma-dev \
+        libncurses5-dev \
+        libcurl4-openssl-dev \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m pip install pipx \
     && pipx ensurepath \
     && pipx install poetry==$POETRY_VERSION \
     && pipx inject -f poetry poetry-plugin-export
 
+###############################
+# BASE stage                  #
+# Minimal to install samtools #
+###############################
+
+WORKDIR /opt/install
+
+# Build time argument for HTSLIB version - argument name can be anything
+ARG LIBDEFLATE_VERSION="v1.9"
+ARG HTSLIB_VERSION="1.14"
+ARG SAMTOOLS_VERSION="1.14"
+ARG LIBDEFLATE_SCRIPT_URL="https://github.com/team113sanger/libdeflate-install-script/releases/download/1.0.1/install_libdeflate.sh"
+ARG HTSLIB_SCRIPT_URL="https://github.com/team113sanger/htslib-install-script/releases/download/1.0.2/install_htslib.sh"
+ARG SAMTOOLS_SCRIPT_URL="https://github.com/team113sanger/samtools-install-script/releases/download/1.0.1/install_samtools.sh"
+
+# Install libdeflate, htslib, and samtools in one chained RUN
+RUN curl -sSL $LIBDEFLATE_SCRIPT_URL | bash -s -- $LIBDEFLATE_VERSION \
+    && curl -sSL $HTSLIB_SCRIPT_URL     | bash -s -- $HTSLIB_VERSION \
+    && curl -sSL $SAMTOOLS_SCRIPT_URL   | bash -s -- $SAMTOOLS_VERSION --use-installed-htslib \
+    && ldconfig
 
 # As the non-root user we install pipx and poetry so that they are available in
 # the command line for subsequent package installations.
 USER $USER_NAME
-
 
 # VENV STEP
 # There are two motivations:
@@ -110,15 +121,7 @@ ENV \
     PATH="${VENV_DIRECTORY}/bin:${PATH}" \
     VIRTUAL_ENV=${VENV_DIRECTORY}
 
-
 # Copy dependency control files and install dependencies
-# 1. only the dependency control files for Poetry (equivalent to "requirements.txt"
-#    if you have never seen Poetry *.lock and *.toml files before)
-#    The unsual square brakets in `poetry.loc[k]` provides GLOB/REGEX syntax which ensures
-#    IDEMPOTENCY for the build (i.e. Docker builds correctly the first and every subsequent time).
-#    Initially, `poetry.lock` may be absent as it is only created after the first `poetry install`
-#    This syntax lets COPY conditionally include it without the build failing if missing.
-# 2. .gitignore as it is used by precommit-check in a post build stage of the CICD
 WORKDIR $PROJECT_DIRECTORY
 COPY --chown="${USER_NAME}:${USER_NAME}" [".gitignore", "pyproject.toml", "poetry.loc[k]", "./"]
 RUN \
@@ -141,7 +144,6 @@ USER "${USER_NAME}"
 # - It is optimised for VSCode    #
 ###################################
 
-# To develop from the container we need add some extra directories to work nicely with VSCode
 FROM base_stage as development_only_stage
 USER root
 
@@ -180,3 +182,37 @@ RUN mkdir -p "${USER_DIRECTORY}/.vscode-server/extensions" \
 
 # Setup the pre-commit hooks so that they are run before each commit
 RUN pre-commit install --install-hooks
+
+##############################
+# TEST stage only            #
+# Test samtools installation #
+##############################
+FROM base_stage AS test
+
+# Install additional tools for testing htslib (c compiler)
+RUN apt-get update && apt-get install -y \
+    gcc \
+    g++ \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+# Add environment variable for use in test script
+ENV EXPECTS_HTSLIB=${HTSLIB_VERSION:?}
+
+# Create a non-root user
+ENV USER_NAME=testuser
+RUN useradd -m ${USER_NAME:?}
+
+# Create test directory
+WORKDIR /opt/test
+
+# Copy test files
+COPY --chown=testuser:testuser ./tests/* /opt/test/
+
+# Make sure the test script is executable
+RUN chmod +x *.sh && chown "${USER_NAME:?}:${USER_NAME:?}" -R .
+
+# Switch to the non-root user
+USER testuser
+
+CMD ["bash"]
