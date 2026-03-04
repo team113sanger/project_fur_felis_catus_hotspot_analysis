@@ -417,16 +417,20 @@ def _calculate_new_maf_fields(
         LOGGER.error(msg)
         raise ValueError(msg)
 
-    # Calculate new MAF fields
+    # Calculate new MAF fields.
+    # NOTE:
+    # - mpileup Alt_Perc is a percentage in [0, 100]
+    # - MAF VAF_tum/VAF_norm are expected as fractions in [0, 1]
+    # Use counts/depth to avoid percentage-unit and rounding mismatches.
     t_alt_count = tumour_variant_df["Alt_Count"].iloc[0]
     t_depth = tumour_variant_df["Tot_Count"].iloc[0]
     t_ref_count = t_depth - t_alt_count
-    vaf_tum = tumour_variant_df["Alt_Perc"].iloc[0]
+    vaf_tum = (t_alt_count / t_depth) if t_depth > 0 else 0
 
     n_alt_count = normal_variant_df["Alt_Count"].iloc[0]
     n_depth = normal_variant_df["Tot_Count"].iloc[0]
     n_ref_count = n_depth - n_alt_count
-    vaf_norm = normal_variant_df["Alt_Perc"].iloc[0]
+    vaf_norm = (n_alt_count / n_depth) if n_depth > 0 else 0
 
     sample_data = {
         "VAF_tum": vaf_tum,
