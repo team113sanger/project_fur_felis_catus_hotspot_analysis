@@ -265,6 +265,50 @@ def test_add_variants_to_maf_df(valid_maf_df, valid_mpileup_df, tmp_path):
     new_df = add_variants_to_maf_df(valid_maf_df, add_variant_df, mpileup_file)
     assert len(new_df) == 4
 
+    added_row = new_df[new_df["Added_By_MAF_Updater"] == True].iloc[0]
+    assert added_row["VAF_tum"] == pytest.approx(40 / 100)
+    assert added_row["VAF_norm"] == pytest.approx(2 / 100)
+
+
+def test_add_variants_to_maf_df_uses_counts_for_vaf_fraction(
+    valid_maf_df, valid_mpileup_df, tmp_path
+):
+    """
+    VAF fields in the output MAF should be derived from Alt_Count/Tot_Count,
+    not from rounded mpileup Alt_Perc values.
+    """
+    add_variant_df = pd.DataFrame(
+        {
+            "TUMOUR": ["TUM1"],
+            "NORMAL": ["NORM1"],
+            "Hugo_Symbol": ["TP53"],
+            "Chromosome": ["17"],
+            "Start_Position": [7574000],
+            "End_Position": [7574001],
+            "Reference_Allele": ["C"],
+            "Alternate_Allele": ["G"],
+            "Action": ["ADD"],
+        }
+    )
+
+    mpileup_df = valid_mpileup_df.copy()
+    mpileup_df.loc[mpileup_df["Tumor_Sample_Barcode"] == "TUM1", "Alt_Count"] = 35
+    mpileup_df.loc[mpileup_df["Tumor_Sample_Barcode"] == "TUM1", "Tot_Count"] = 439
+    mpileup_df.loc[mpileup_df["Tumor_Sample_Barcode"] == "TUM1", "Alt_Perc"] = 9.99
+
+    mpileup_df.loc[mpileup_df["Tumor_Sample_Barcode"] == "NORM1", "Alt_Count"] = 2
+    mpileup_df.loc[mpileup_df["Tumor_Sample_Barcode"] == "NORM1", "Tot_Count"] = 406
+    mpileup_df.loc[mpileup_df["Tumor_Sample_Barcode"] == "NORM1", "Alt_Perc"] = 4.56
+
+    mpileup_file = tmp_path / "dummy_mpileup.tsv"
+    mpileup_df.to_csv(mpileup_file, sep="\t", index=False)
+
+    new_df = add_variants_to_maf_df(valid_maf_df, add_variant_df, mpileup_file)
+    added_row = new_df[new_df["Added_By_MAF_Updater"] == True].iloc[0]
+
+    assert added_row["VAF_tum"] == pytest.approx(35 / 439)
+    assert added_row["VAF_norm"] == pytest.approx(2 / 406)
+
 
 # --------------------------------------------------------------------------
 # Tests: Combined Add + Remove
