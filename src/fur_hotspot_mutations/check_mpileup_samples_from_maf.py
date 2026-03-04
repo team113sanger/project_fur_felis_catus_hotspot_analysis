@@ -662,9 +662,7 @@ def format_alt_percentage(mean_alt_percentage):
         formatted_alt_percentage = "0"
     else:
         # Keep sub-percent precision to avoid threshold boundary artefacts.
-        formatted_alt_percentage = (
-            f"{mean_alt_percentage:.6f}".rstrip("0").rstrip(".")
-        )
+        formatted_alt_percentage = f"{mean_alt_percentage:.6f}".rstrip("0").rstrip(".")
     LOGGER.debug(f"Formatted Alt_Perc: {formatted_alt_percentage}")
     return formatted_alt_percentage
 
