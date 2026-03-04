@@ -655,13 +655,14 @@ def calculate_status(presence_in_maf, mean_alt_percentage, found_alt, mnp_allele
 
 def format_alt_percentage(mean_alt_percentage):
     """
-    Formats the Alt_Perc to two decimal places.
+    Formats Alt_Perc with sufficient precision for downstream filtering.
     Returns the formatted string.
     """
     if mean_alt_percentage == 0:
         formatted_alt_percentage = "0"
     else:
-        formatted_alt_percentage = f"{mean_alt_percentage:.2f}"
+        # Keep sub-percent precision to avoid threshold boundary artefacts.
+        formatted_alt_percentage = f"{mean_alt_percentage:.6f}".rstrip("0").rstrip(".")
     LOGGER.debug(f"Formatted Alt_Perc: {formatted_alt_percentage}")
     return formatted_alt_percentage
 
@@ -850,7 +851,7 @@ def process_variants(
                 else "ABSENT_FROM_MAF"
             )
 
-            # Conditional formatting for Alt_Perc with fixed two decimal places
+            # Format Alt_Perc with preserved sub-percent precision for downstream filtering.
             formatted_alt_percentage = format_alt_percentage(mean_alt_percentage)
 
             # Prepare the output line
