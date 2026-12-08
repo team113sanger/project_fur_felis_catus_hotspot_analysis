@@ -25,6 +25,7 @@ ENV \
     PIP_NO_CACHE_DIR=1 \
     PIP_VERSION=23.3.1 \
     POETRY_VERSION=1.8.2 \
+    PIPX_VERSION=1.7.1 \
     DATA_DIRECTORY="/data" \
     OPT_DIRECTORY="/opt" \
     USER_NAME="admin" \
@@ -74,7 +75,7 @@ RUN python3 -m pip install --upgrade pip==${PIP_VERSION} \
         libncurses5-dev \
         libcurl4-openssl-dev \
     && rm -rf /var/lib/apt/lists/* \
-    && python3 -m pip install pipx \
+    && python3 -m pip install pipx==${PIPX_VERSION} \
     && pipx ensurepath \
     && pipx install poetry==$POETRY_VERSION \
     && pipx inject -f poetry poetry-plugin-export

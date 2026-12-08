@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Docker builds: moved base image from `python:3.11-slim-bullseye` to
   `python:3.11-slim-bookworm`. Debian bullseye is end-of-life and its security
   packages now return 404, failing `apt-get install` (exit code 100).
+- Docker build: pinned `pipx` to 1.7.1 in `Dockerfile`. pipx 1.19.3 fails to
+  install poetry into the pre-created, `admin`-owned `/opt/pipx`.
 
 ### Added
 - Tests for the header-only variant file in `mpileup_variant_filter` and
