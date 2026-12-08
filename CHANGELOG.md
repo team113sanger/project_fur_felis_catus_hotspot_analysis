@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   variant needs adding or removing, instead of writing no file. `update_maf_variants`
   treats a header-only file as nothing to update and returns the MAF unchanged.
 
+### Fixed
+- Docker builds: moved base image from `python:3.11-slim-bullseye` to
+  `python:3.11-slim-bookworm`. Debian bullseye is end-of-life and its security
+  packages now return 404, failing `apt-get install` (exit code 100).
+
 ### Added
 - Tests for the header-only variant file in `mpileup_variant_filter` and
   `update_maf_variants`.
