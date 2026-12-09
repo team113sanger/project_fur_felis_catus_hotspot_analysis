@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   install poetry into the pre-created, `admin`-owned `/opt/pipx`.
 
 ### Added
+- `extract_hotspot_mutations --hotspots HOTSPOTS_TSV`: extract MAF variants matching a
+  list of known hotspot variants instead of applying the recurrence (`-m`) filter.
+  Required columns: `Chromosome`, `Start_Position`, `Reference_Allele`,
+  `Tumor_Seq_Allele2`; optional: `End_Position`. Listed variants absent from the MAF
+  are reported in a warning.
 - Tests for the header-only variant file in `mpileup_variant_filter` and
   `update_maf_variants`.
 

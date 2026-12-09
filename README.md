@@ -54,6 +54,14 @@ Hotspot mutations in the MAF are then evaluated against several criteria:
 
 When these criteria are met, the mutation is considered a false-negative and new occurrences of the hotspot mutation are added to the MAF file. Conversely, in samples where an identified hotspot mutation fails to meet these criteria, it is considered a false positive variant and removed from the MAF.
 
+Instead of identifying hotspots by recurrence, a list of known hotspot variants can be supplied to `extract_hotspot_mutations` with `--hotspots`. This is a TSV file with the columns `Chromosome`, `Start_Position`, `Reference_Allele` and `Tumor_Seq_Allele2` (and optionally `End_Position`), using MAF conventions for positions and alleles (e.g. `-` for the ALT of a deletion). When given, it replaces the recurrence (`-m`) filter. A listed variant must be called in at least one sample of the MAF, as that call is used as the template for rescued variants; listed variants absent from the MAF are reported in a warning.
+
+```
+Chromosome	Start_Position	Reference_Allele	Tumor_Seq_Allele2
+B1	12345678	C	T
+D4	87654321	ACG	-
+```
+
 The tool also looks at calls at the cohort level. When the number of tumor-normal pairs flagged as false negatives for a variant is greater than 3, the variant is reclassified as a germline mutation and removed.
 
 
