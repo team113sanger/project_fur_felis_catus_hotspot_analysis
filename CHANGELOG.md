@@ -11,6 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   treats a header-only file as nothing to update and returns the MAF unchanged.
 
 ### Fixed
+- `check_mpileup_samples_from_maf`: MNP (DNP/TNP/ONP) counts now come from the
+  limiting position (fewest ALT reads) instead of the mean across positions. The mean
+  halved the count for samples carrying only one base of the MNP and let a single
+  noise read at another position turn an SNV carrier into an apparent MNP.
+- `check_mpileup_samples_from_maf`: a sample with no MAF call for a variant but a MAF
+  call for an overlapping variant (e.g. the DNP covering an SNV) is reported with
+  `Var_in_MAF` and `Status` `OVERLAPS_MAF_CALL` instead of `ABSENT_FROM_MAF` /
+  `FALSE_NEGATIVE`.
+- `mpileup_variant_filter`: false negatives are resolved per tumour before being
+  written, keeping at most one call per locus. A candidate overlapping an existing MAF
+  call is not added, and of overlapping candidates the longest (then best-supported)
+  is kept, so a DNP and its constituent SNV are no longer both added.
 - Docker builds: moved base image from `python:3.11-slim-bullseye` to
   `python:3.11-slim-bookworm`. Debian bullseye is end-of-life and its security
   packages now return 404, failing `apt-get install` (exit code 100).
