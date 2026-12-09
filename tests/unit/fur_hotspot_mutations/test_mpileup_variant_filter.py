@@ -18,6 +18,10 @@ from fur_hotspot_mutations.mpileup_variant_filter import (
     write_variants_to_variant_file,
     process_true_positives,
     process_false_negatives,
+    ensure_variant_file_header,
+    get_argparser,
+    main,
+    VARIANT_FILE_HEADER,
 )
 from tests.mocks.mock_files import (
     get_example_mpileup_file,
@@ -1230,3 +1234,59 @@ TUMOUR_SAMPLE_002\tNORMAL_SAMPLE_002
         "No false negative variants found. Nothing to add." in caplog.text
         or "No variants met the criteria" in caplog.text
     ), "Logs should indicate no variants were added."
+
+
+def test_ensure_variant_file_header_creates_header_only_file(tmp_path):
+    # Given
+    variant_file = tmp_path / "variants_output.tsv"
+
+    # When
+    ensure_variant_file_header(variant_file)
+
+    # Then
+    assert variant_file.read_text() == VARIANT_FILE_HEADER
+
+
+def test_ensure_variant_file_header_leaves_existing_rows(tmp_path):
+    # Given
+    variant_file = tmp_path / "variants_output.tsv"
+    existing = VARIANT_FILE_HEADER + "T1\tN1\tTP53\t17\t1\t1\tC\tT\tADD\n"
+    variant_file.write_text(existing)
+
+    # When
+    ensure_variant_file_header(variant_file)
+
+    # Then
+    assert variant_file.read_text() == existing
+
+
+def test_main_writes_header_only_file_when_no_variants(
+    mpileup_file, tn_pairs_file, tmp_path
+):
+    # Given thresholds no variant in the mock data can meet
+    variant_file = tmp_path / "variants_output.tsv"
+    args = get_argparser(subparser=None).parse_args(
+        [
+            "--mpileup_file",
+            str(mpileup_file),
+            "--tn_pairs_file",
+            str(tn_pairs_file),
+            "--variant_file",
+            str(variant_file),
+            "--vaf",
+            "100",
+            "--alt_tumour_reads",
+            "100000",
+            "--alt_normal_reads",
+            "0",
+            "--germline_tn_pairs",
+            "100000",
+        ]
+    )
+
+    # When
+    main(args)
+
+    # Then
+    assert variant_file.exists(), "Variant file should always be written."
+    assert variant_file.read_text() == VARIANT_FILE_HEADER

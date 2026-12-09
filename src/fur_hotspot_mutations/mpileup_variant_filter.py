@@ -407,14 +407,27 @@ def _counstruct_variant_id(variant_row: pd.Series) -> str:
     return variant_id
 
 
+VARIANT_FILE_HEADER = "TUMOUR\tNORMAL\tHugo_Symbol\tChromosome\tStart_Position\tEnd_Position\tReference_Allele\tAlternate_Allele\tAction\n"
+
+
+def ensure_variant_file_header(variant_file: Path) -> None:
+    """
+    Create the variant file with only its header if it is missing or empty.
+
+    Downstream steps (update_maf_variants, workflow managers) expect the file to
+    exist even when no variant needs adding or removing; a header-only file means
+    "nothing to update". An existing non-empty file is left untouched.
+    """
+    if not variant_file.exists() or variant_file.stat().st_size == 0:
+        with open(variant_file, "w") as file:
+            file.write(VARIANT_FILE_HEADER)
+        LOGGER.debug(f"Created variant file {variant_file} with header.")
+
+
 def write_variants_to_variant_file(
     variant_row: pd.Series, tn_pairs: dict, add_to_maf: bool, variant_file: Path
 ) -> None:
-    if not variant_file.exists() or variant_file.stat().st_size == 0:
-        with open(variant_file, "w") as file:
-            header = "TUMOUR\tNORMAL\tHugo_Symbol\tChromosome\tStart_Position\tEnd_Position\tReference_Allele\tAlternate_Allele\tAction\n"
-            file.write(header)
-            LOGGER.debug(f"Created variant file {variant_file} with header.")
+    ensure_variant_file_header(variant_file)
 
     new_row = _construct_variant_file_row(variant_row, tn_pairs, add_to_maf)
 
@@ -923,6 +936,10 @@ def main(args: argparse.Namespace):
         f"min_vaf={min_vaf}, alt_tumour_reads={min_alt_tum_reads}, alt_normal_reads={min_alt_norm_reads}, "
         f"germline_tn_pairs={min_germline_tn_pairs}"
     )
+
+    # Always write the header, so a run with no variants to update still produces
+    # a (header-only) variant file for update_maf_variants to consume.
+    ensure_variant_file_header(variant_file)
 
     # Step 1: Process true positive variants for potential germline reclassification
     germline_variants = process_true_positives(

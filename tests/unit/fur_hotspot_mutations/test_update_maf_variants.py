@@ -550,3 +550,31 @@ def test_process_variants_end_to_end(
     assert (
         "REF_KRAS" in new_samples
     ), "Original KRAS(REF_KRAS) row should still be present."
+
+
+def test_process_variants_header_only_variant_file(
+    tmp_path, valid_maf_df, valid_mpileup_df
+):
+    """
+    A header-only variant file (mpileup_variant_filter found nothing to update)
+    leaves the MAF unchanged.
+    """
+    maf_file = tmp_path / "input.maf"
+    variants_file = tmp_path / "variants.tsv"
+    mpileup_file = tmp_path / "mpileup.tsv"
+    output_maf_file = tmp_path / "output.maf"
+
+    valid_maf_df.to_csv(maf_file, sep="\t", index=False)
+    variants_file.write_text(
+        "TUMOUR\tNORMAL\tHugo_Symbol\tChromosome\tStart_Position\t"
+        "End_Position\tReference_Allele\tAlternate_Allele\tAction\n"
+    )
+    valid_mpileup_df.to_csv(mpileup_file, sep="\t", index=False)
+
+    process_variants(maf_file, variants_file, mpileup_file, output_maf_file)
+
+    updated_df = pd.read_csv(output_maf_file, sep="\t")
+    assert len(updated_df) == len(valid_maf_df)
+    assert set(updated_df["Tumor_Sample_Barcode"]) == set(
+        valid_maf_df["Tumor_Sample_Barcode"]
+    )

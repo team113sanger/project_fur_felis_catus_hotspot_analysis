@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Changed
+- `mpileup_variant_filter` always writes the variant file: header-only when no
+  variant needs adding or removing, instead of writing no file. `update_maf_variants`
+  treats a header-only file as nothing to update and returns the MAF unchanged.
+
+### Fixed
+- Docker builds: moved base image from `python:3.11-slim-bullseye` to
+  `python:3.11-slim-bookworm`. Debian bullseye is end-of-life and its security
+  packages now return 404, failing `apt-get install` (exit code 100).
+- Docker build: pinned `pipx` to 1.7.1 in `Dockerfile`. pipx 1.19.3 fails to
+  install poetry into the pre-created, `admin`-owned `/opt/pipx`.
+
+### Added
+- Tests for the header-only variant file in `mpileup_variant_filter` and
+  `update_maf_variants`.
+
 ## [1.0.3] - 2026-03-04
 ### Fixed
 - Corrected VAF rounding by recalculating `Alt_Perc` from mpileup counts.
