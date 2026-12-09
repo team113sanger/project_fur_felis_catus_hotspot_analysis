@@ -12,6 +12,7 @@ from fur_hotspot_mutations.mpileup_variant_filter import (
     _check_tn_pairs,
     _extract_tn_pairs_from_df,
     _count_germline_tn_pairs,
+    _resolve_overlapping_candidates,
     _get_matched_normal,
     _convert_chromosome_to_string,
     _construct_variant_file_row,
@@ -1290,3 +1291,183 @@ def test_main_writes_header_only_file_when_no_variants(
     # Then
     assert variant_file.exists(), "Variant file should always be written."
     assert variant_file.read_text() == VARIANT_FILE_HEADER
+
+
+# -----------------------------------------------------------------------------
+#  OVERLAPPING SNV / DNP CANDIDATES (CAPN5 p.L113P)
+# -----------------------------------------------------------------------------
+# Hotspot list holds both forms of CAPN5 p.L113P: the SNV T>C at 77093734 and
+# the DNP TG>CT at 77093734-77093735. Counts are from the schwannoma cohort,
+# with DNP rows summarised by their limiting position.
+CAPN5_MPILEUP_HEADER = (
+    "Hugo_Symbol\tGene\tHGVSp_Short\tChromosome\tStart_Position\tEnd_Position\t"
+    "Variant_Type\tReference_Allele\tTumour_Seq_Allele2\tTumor_Sample_Barcode\t"
+    "Alt_Count\tTot_Count\tAlt_Perc\tVar_in_MAF\tStatus\n"
+)
+CAPN5_SNV = "CAPN5\tENSG00000149260\tp.L113P\tchr11\t77093734\t77093734\tSNP\tT\tC"
+CAPN5_DNP = "CAPN5\tENSG00000149260\tp.L113P\tchr11\t77093734\t77093735\tDNP\tTG\tCT"
+
+CAPN5_TN_PAIRS = """TUMOUR\tNORMAL
+PD69523a\tPD69523b
+PD70599a\tPD70599b
+PD70606a\tPD70606b
+PD70610a\tPD70610b
+PD69879a\tPD69879b
+"""
+
+
+def _capn5_mpileup(pd70610a_snv_presence="OVERLAPS_MAF_CALL"):
+    snv_status = (
+        "OVERLAPS_MAF_CALL"
+        if pd70610a_snv_presence == "OVERLAPS_MAF_CALL"
+        else "FALSE_NEGATIVE"
+    )
+    rows = [
+        # SNV T>C
+        f"{CAPN5_SNV}\tPD69523a\t9\t118\t7.627119\tABSENT_FROM_MAF\tFALSE_NEGATIVE",
+        f"{CAPN5_SNV}\tPD69523b\t0\t109\t0\tABSENT_FROM_MAF\tTRUE_NEGATIVE",
+        f"{CAPN5_SNV}\tPD70599a\t16\t113\t14.159292\tABSENT_FROM_MAF\tFALSE_NEGATIVE",
+        f"{CAPN5_SNV}\tPD70599b\t1\t108\t0.925926\tABSENT_FROM_MAF\tFALSE_NEGATIVE",
+        f"{CAPN5_SNV}\tPD70606a\t11\t62\t17.741935\tABSENT_FROM_MAF\tFALSE_NEGATIVE",
+        f"{CAPN5_SNV}\tPD70606b\t2\t33\t6.060606\tABSENT_FROM_MAF\tFALSE_NEGATIVE",
+        f"{CAPN5_SNV}\tPD70610a\t25\t94\t26.595745\t{pd70610a_snv_presence}\t{snv_status}",
+        f"{CAPN5_SNV}\tPD70610b\t1\t97\t1.030928\tABSENT_FROM_MAF\tFALSE_NEGATIVE",
+        f"{CAPN5_SNV}\tPD69879a\t50\t115\t43.478261\tPRESENT_IN_MAF\tTRUE_POSITIVE",
+        f"{CAPN5_SNV}\tPD69879b\t0\t95\t0\tABSENT_FROM_MAF\tTRUE_NEGATIVE",
+        # DNP TG>CT
+        f"{CAPN5_DNP}\tPD69523a\t0\t116\t0\tABSENT_FROM_MAF\tPART_MATCH",
+        f"{CAPN5_DNP}\tPD69523b\t0\t109\t0\tABSENT_FROM_MAF\tTRUE_NEGATIVE",
+        f"{CAPN5_DNP}\tPD70599a\t0\t112\t0\tABSENT_FROM_MAF\tPART_MATCH",
+        f"{CAPN5_DNP}\tPD70599b\t0\t108\t0\tABSENT_FROM_MAF\tPART_MATCH",
+        f"{CAPN5_DNP}\tPD70606a\t11\t62\t17.741935\tABSENT_FROM_MAF\tFALSE_NEGATIVE",
+        f"{CAPN5_DNP}\tPD70606b\t2\t33\t6.060606\tABSENT_FROM_MAF\tFALSE_NEGATIVE",
+        f"{CAPN5_DNP}\tPD70610a\t25\t94\t26.595745\tPRESENT_IN_MAF\tTRUE_POSITIVE",
+        f"{CAPN5_DNP}\tPD70610b\t1\t97\t1.030928\tABSENT_FROM_MAF\tFALSE_NEGATIVE",
+        # SNV-only tumour with a single noise read at the DNP's second base:
+        # no longer PART_MATCH, but 1 read is far below the rescue threshold.
+        f"{CAPN5_DNP}\tPD69879a\t1\t113\t0.884956\tOVERLAPS_MAF_CALL\tOVERLAPS_MAF_CALL",
+        f"{CAPN5_DNP}\tPD69879b\t0\t95\t0\tABSENT_FROM_MAF\tTRUE_NEGATIVE",
+    ]
+    return CAPN5_MPILEUP_HEADER + "\n".join(rows) + "\n"
+
+
+def _run_capn5_false_negatives(tmp_path, mpileup_text):
+    mpileup_file = tmp_path / "capn5_mpileup.tsv"
+    mpileup_file.write_text(mpileup_text)
+    tn_pairs_file = tmp_path / "capn5_tn_pairs.tsv"
+    tn_pairs_file.write_text(CAPN5_TN_PAIRS)
+    variant_file = tmp_path / "capn5_variants.tsv"
+    process_false_negatives(
+        mpileup_file=mpileup_file,
+        tn_pairs_file=tn_pairs_file,
+        min_vaf=1,
+        min_alt_tum_reads=5,
+        min_alt_norm_reads=3,
+        variant_file=variant_file,
+        germline_variant_ids=set(),
+    )
+    return variant_file.read_text().strip().split("\n")
+
+
+CAPN5_EXPECTED_ADDS = {
+    "PD69523a\tPD69523b\tCAPN5\tchr11\t77093734\t77093734\tT\tC\tADD",
+    "PD70599a\tPD70599b\tCAPN5\tchr11\t77093734\t77093734\tT\tC\tADD",
+    "PD70606a\tPD70606b\tCAPN5\tchr11\t77093734\t77093735\tTG\tCT\tADD",
+}
+
+
+def test_process_false_negatives_prefers_dnp_over_its_snv(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger=constants.LOGGER_NAME)
+
+    contents = _run_capn5_false_negatives(tmp_path, _capn5_mpileup())
+
+    assert contents[0] == VARIANT_FILE_HEADER.strip()
+    # PD70606a gets only the DNP; PD70610a (DNP already in the MAF) gets nothing.
+    assert set(contents[1:]) == CAPN5_EXPECTED_ADDS
+    assert len(contents) == 1 + len(CAPN5_EXPECTED_ADDS)
+    assert (
+        "Not adding CAPN5 chr11:77093734-77093734 T>C in tumour PD70606a: "
+        "overlaps CAPN5 chr11:77093734-77093735 TG>CT, which is being added instead."
+    ) in caplog.text
+
+
+def test_process_false_negatives_skips_snv_overlapping_maf_call_legacy_input(
+    tmp_path, caplog
+):
+    # An mpileup file from before OVERLAPS_MAF_CALL existed reports PD70610a's
+    # SNV row as ABSENT_FROM_MAF / FALSE_NEGATIVE. The PRESENT_IN_MAF DNP row
+    # for the same tumour still blocks the add.
+    caplog.set_level(logging.INFO, logger=constants.LOGGER_NAME)
+
+    contents = _run_capn5_false_negatives(
+        tmp_path, _capn5_mpileup(pd70610a_snv_presence="ABSENT_FROM_MAF")
+    )
+
+    assert set(contents[1:]) == CAPN5_EXPECTED_ADDS
+    assert (
+        "Not adding CAPN5 chr11:77093734-77093734 T>C in tumour PD70610a: "
+        "overlaps existing MAF call CAPN5 chr11:77093734-77093735 TG>CT."
+    ) in caplog.text
+
+
+def test_process_false_negatives_never_adds_part_match(tmp_path):
+    contents = _run_capn5_false_negatives(tmp_path, _capn5_mpileup())
+    part_match_dnp_adds = [
+        line
+        for line in contents
+        if line.startswith(("PD69523a", "PD70599a")) and "\tTG\tCT\t" in line
+    ]
+    assert part_match_dnp_adds == []
+
+
+def _candidate(tumour, start, end, ref, alt, alt_count, var_in_maf="ABSENT_FROM_MAF"):
+    return pd.Series(
+        {
+            "Hugo_Symbol": "CAPN5",
+            "Chromosome": "chr11",
+            "Start_Position": start,
+            "End_Position": end,
+            "Reference_Allele": ref,
+            "Tumour_Seq_Allele2": alt,
+            "Tumor_Sample_Barcode": tumour,
+            "Alt_Count": alt_count,
+            "Var_in_MAF": var_in_maf,
+        }
+    )
+
+
+def test_resolve_overlapping_candidates_ignores_germline_maf_call():
+    # The DNP in the MAF is being removed as germline, so it must not block
+    # the SNV rescue in that tumour.
+    maf_dnp = _candidate("T1", 77093734, 77093735, "TG", "CT", 25, "PRESENT_IN_MAF")
+    snv = _candidate("T1", 77093734, 77093734, "T", "C", 25)
+    mpileup_df = pd.DataFrame([maf_dnp, snv])
+    germline_ids = {"CAPN5|chr11|77093734|77093735|TG|CT"}
+
+    kept = _resolve_overlapping_candidates([snv], mpileup_df, germline_ids)
+    assert [row["Tumour_Seq_Allele2"] for row in kept] == ["C"]
+
+    kept = _resolve_overlapping_candidates([snv], mpileup_df, set())
+    assert kept == []
+
+
+def test_resolve_overlapping_candidates_keeps_other_tumours_and_loci():
+    snv_t1 = _candidate("T1", 77093734, 77093734, "T", "C", 9)
+    snv_t2 = _candidate("T2", 77093734, 77093734, "T", "C", 16)
+    # Adjacent, not overlapping, in T1.
+    other_t1 = _candidate("T1", 77093736, 77093736, "A", "G", 7)
+    mpileup_df = pd.DataFrame([snv_t1, snv_t2, other_t1])
+
+    kept = _resolve_overlapping_candidates(
+        [snv_t1, snv_t2, other_t1], mpileup_df, set()
+    )
+    assert len(kept) == 3
+
+
+def test_resolve_overlapping_candidates_same_span_prefers_more_reads():
+    weaker = _candidate("T1", 77093734, 77093734, "T", "A", 6)
+    stronger = _candidate("T1", 77093734, 77093734, "T", "C", 20)
+    mpileup_df = pd.DataFrame([weaker, stronger])
+
+    kept = _resolve_overlapping_candidates([weaker, stronger], mpileup_df, set())
+    assert [row["Tumour_Seq_Allele2"] for row in kept] == ["C"]

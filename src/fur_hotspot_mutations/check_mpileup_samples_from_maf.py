@@ -609,6 +609,32 @@ def calculate_alt_percentage(alt_count, coverage):
     return 100.0 * alt_count / coverage if coverage > 0 else 0
 
 
+def summarise_mnp_positions(coverage_list, alt_count_list, alt_percentage_list):
+    """
+    Summarises per-position counts for an MNP (DNP/TNP/ONP) by its limiting
+    position: the one with the fewest ALT reads (ties broken by lowest ALT %).
+
+    Averaging across positions halves the count for a sample carrying only one
+    of the bases (e.g. an SNV at the first base of a DNP), and lets a single
+    noise read at another position turn that sample into an apparent DNP. The
+    limiting position is an upper bound on reads carrying every ALT base.
+
+    Returns (alt_count, coverage, alt_percentage), all from the same position,
+    or (0, 0, 0) if there are no positions.
+    """
+    if not alt_count_list:
+        return 0, 0, 0
+    limiting_index = min(
+        range(len(alt_count_list)),
+        key=lambda i: (alt_count_list[i], alt_percentage_list[i]),
+    )
+    return (
+        alt_count_list[limiting_index],
+        coverage_list[limiting_index],
+        alt_percentage_list[limiting_index],
+    )
+
+
 def compute_mean(values):
     """
     Computes the mean of a list of values.
@@ -617,14 +643,54 @@ def compute_mean(values):
     return statistics.mean(values) if values else 0
 
 
+PRESENT_IN_MAF = "PRESENT_IN_MAF"
+ABSENT_FROM_MAF = "ABSENT_FROM_MAF"
+# The sample has no MAF call for this exact variant, but does have a MAF call
+# for a different variant overlapping the same positions (e.g. a DNP covering
+# this SNV). Rows with this value are never treated as false negatives.
+OVERLAPS_MAF_CALL = "OVERLAPS_MAF_CALL"
+
+
+def _variants_overlap(variant_key_a, variant_key_b):
+    """
+    Returns True if two variant keys are on the same chromosome and their
+    (adjusted) position ranges intersect.
+    """
+    chrom_a, start_a, end_a, _, _ = extract_alleles_from_key(variant_key_a)
+    chrom_b, start_b, end_b, _, _ = extract_alleles_from_key(variant_key_b)
+    if chrom_a is None or chrom_b is None or chrom_a != chrom_b:
+        return False
+    return int(start_a) <= int(end_b) and int(start_b) <= int(end_a)
+
+
+def has_overlapping_maf_call(variant_key, sample_name, aggregated_variants):
+    """
+    Returns True if the sample has a MAF call for a different variant whose
+    positions overlap those of `variant_key`.
+    """
+    for other_key, other_info in aggregated_variants.items():
+        if other_key == variant_key or sample_name not in other_info["samples"]:
+            continue
+        if _variants_overlap(variant_key, other_key):
+            LOGGER.debug(
+                f"Sample {sample_name} has overlapping MAF call {other_key} for {variant_key}."
+            )
+            return True
+    return False
+
+
 def check_presence_in_maf(variant_key, sample_name, aggregated_variants):
     """
     Checks if the sample is present in the MAF for the given variant.
-    Returns "PRESENT_IN_MAF" or "ABSENT_FROM_MAF".
+    Returns PRESENT_IN_MAF, OVERLAPS_MAF_CALL (absent for this exact variant,
+    but called in the MAF for an overlapping variant) or ABSENT_FROM_MAF.
     """
     samples_in_maf = aggregated_variants[variant_key]["samples"]
-    presence = "PRESENT_IN_MAF" if sample_name in samples_in_maf else "ABSENT_FROM_MAF"
-    return presence
+    if sample_name in samples_in_maf:
+        return PRESENT_IN_MAF
+    if has_overlapping_maf_call(variant_key, sample_name, aggregated_variants):
+        return OVERLAPS_MAF_CALL
+    return ABSENT_FROM_MAF
 
 
 def count_found_alt(alt_count_list):
@@ -634,20 +700,34 @@ def count_found_alt(alt_count_list):
     return sum(1 for count in alt_count_list if count > 0)
 
 
+def _status_without_maf_call(presence_in_maf, mean_alt_percentage):
+    """
+    Status for a sample with no MAF call for this exact variant.
+    """
+    if mean_alt_percentage == 0:
+        return "TRUE_NEGATIVE"
+    if presence_in_maf == OVERLAPS_MAF_CALL:
+        # ALT reads here are explained by the overlapping MAF call, so this is
+        # not a missed call.
+        return OVERLAPS_MAF_CALL
+    return "FALSE_NEGATIVE"
+
+
 def calculate_status(presence_in_maf, mean_alt_percentage, found_alt, mnp_alleles):
     """
     Determines the status of the variant based on presence in MAF and alternative allele percentage.
-    Returns the status as a string.
+    Returns the status as a string: PART_MATCH, TRUE_POSITIVE, FALSE_POSITIVE,
+    TRUE_NEGATIVE, FALSE_NEGATIVE or OVERLAPS_MAF_CALL.
     """
     status = ""
     if mnp_alleles and 0 < found_alt < len(mnp_alleles):
         status = "PART_MATCH"
 
     if not status:
-        if presence_in_maf == "PRESENT_IN_MAF":
+        if presence_in_maf == PRESENT_IN_MAF:
             status = "TRUE_POSITIVE" if mean_alt_percentage > 0 else "FALSE_POSITIVE"
         else:
-            status = "TRUE_NEGATIVE" if mean_alt_percentage == 0 else "FALSE_NEGATIVE"
+            status = _status_without_maf_call(presence_in_maf, mean_alt_percentage)
 
     LOGGER.debug(f"Determined status: {status}")
     return status
@@ -686,7 +766,9 @@ def process_sample_variant(
 ):
     """
     Processes the mpileup results for a single sample and determines the variant status.
-    Returns a tuple of (mean_alt_count, mean_coverage, mean_alt_percentage, status).
+    For MNPs the counts come from the limiting position (see
+    summarise_mnp_positions); for other variants they are means across positions.
+    Returns a tuple of (alt_count, coverage, alt_percentage, presence_in_maf, status).
     """
     coverage_list, alt_count_list, alt_percentage_list = initialize_lists()
 
@@ -698,11 +780,11 @@ def process_sample_variant(
         alternate_allele,
     ) = extract_alleles_from_key(variant_key)
     if chromosome is None:
-        return 0, 0, 0, "ERROR"
+        return 0, 0, 0, ABSENT_FROM_MAF, "ERROR"
 
     sample_index = find_sample_index(sample_name, sample_names)
     if sample_index is None:
-        return 0, 0, 0, "ERROR"
+        return 0, 0, 0, ABSENT_FROM_MAF, "ERROR"
 
     start_column = calculate_start_column(sample_index)
 
@@ -727,9 +809,14 @@ def process_sample_variant(
             f"Variant {variant_key}, Sample {sample_name}, Line {line_number + 1}: Coverage={coverage}, Alt_Count={alt_count}, Alt_Perc={alt_percentage:.2f}%"
         )
 
-    mean_alt_count = compute_mean(alt_count_list)
-    mean_coverage = compute_mean(coverage_list)
-    mean_alt_percentage = compute_mean(alt_percentage_list)
+    if mnp_alleles:
+        mean_alt_count, mean_coverage, mean_alt_percentage = summarise_mnp_positions(
+            coverage_list, alt_count_list, alt_percentage_list
+        )
+    else:
+        mean_alt_count = compute_mean(alt_count_list)
+        mean_coverage = compute_mean(coverage_list)
+        mean_alt_percentage = compute_mean(alt_percentage_list)
 
     presence_in_maf = check_presence_in_maf(
         variant_key, sample_name, aggregated_variants
@@ -743,7 +830,7 @@ def process_sample_variant(
         f"Variant {variant_key}, Sample {sample_name}: Mean_Alt_Count={mean_alt_count}, Mean_Coverage={mean_coverage}, Mean_Alt_Perc={mean_alt_percentage:.2f}%, Status={status}"
     )
 
-    return mean_alt_count, mean_coverage, mean_alt_percentage, status
+    return mean_alt_count, mean_coverage, mean_alt_percentage, presence_in_maf, status
 
 
 # --- Variant Processing and Output ---
@@ -833,6 +920,7 @@ def process_variants(
                 mean_alt_count,
                 mean_coverage,
                 mean_alt_percentage,
+                presence_in_maf,
                 status,
             ) = process_sample_variant(
                 variant_key,
@@ -845,11 +933,6 @@ def process_variants(
             )
             # Retrieve variant information
             variant_info = aggregated_variants[variant_key]
-            presence_in_maf = (
-                "PRESENT_IN_MAF"
-                if sample_name in variant_info["samples"]
-                else "ABSENT_FROM_MAF"
-            )
 
             # Format Alt_Perc with preserved sub-percent precision for downstream filtering.
             formatted_alt_percentage = format_alt_percentage(mean_alt_percentage)
