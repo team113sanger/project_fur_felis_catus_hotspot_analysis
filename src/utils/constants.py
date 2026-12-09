@@ -32,7 +32,8 @@ DESCRIPTION__PROGRAM: str = (
 )
 DESCRIPTION__EXTRACT_HOTSPOT_MUTATIONS: str = (
     "Identify and extract hotspot mutations from a Mutation Annotation Format (MAF) file. "
-    "Hotspot mutations are defined as identical mutations occurring at the same site in more than N samples. "
+    "Hotspot mutations are defined as identical mutations occurring at the same site in more than N samples, "
+    "or, if a hotspot variant file is given, as the MAF variants matching an entry in that file. "
     "The extracted hotspot mutations are saved to a new MAF file."
 )
 DESCRIPTION__MPILEUP_VARIANT_FILTER: str = (
