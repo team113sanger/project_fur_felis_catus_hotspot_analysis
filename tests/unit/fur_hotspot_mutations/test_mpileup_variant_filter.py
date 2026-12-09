@@ -1267,13 +1267,20 @@ def test_main_writes_header_only_file_when_no_variants(
     variant_file = tmp_path / "variants_output.tsv"
     args = get_argparser(subparser=None).parse_args(
         [
-            "--mpileup_file", str(mpileup_file),
-            "--tn_pairs_file", str(tn_pairs_file),
-            "--variant_file", str(variant_file),
-            "--vaf", "100",
-            "--alt_tumour_reads", "100000",
-            "--alt_normal_reads", "0",
-            "--germline_tn_pairs", "100000",
+            "--mpileup_file",
+            str(mpileup_file),
+            "--tn_pairs_file",
+            str(tn_pairs_file),
+            "--variant_file",
+            str(variant_file),
+            "--vaf",
+            "100",
+            "--alt_tumour_reads",
+            "100000",
+            "--alt_normal_reads",
+            "0",
+            "--germline_tn_pairs",
+            "100000",
         ]
     )
 
