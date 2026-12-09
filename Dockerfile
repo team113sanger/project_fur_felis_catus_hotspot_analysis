@@ -10,7 +10,7 @@
 # IMPORTANT
 # If you change the base image, you will need to update the
 # PRE_FETCH_BASE_IMAGE variable in the .gitlab-ci.yml file also.
-FROM python:3.11-slim-bullseye as base_stage
+FROM python:3.11-slim-bookworm as base_stage
 
 # Set environment variables.
 # 1. Force Python stdout and stderr streams to be unbuffered.
@@ -25,6 +25,7 @@ ENV \
     PIP_NO_CACHE_DIR=1 \
     PIP_VERSION=23.3.1 \
     POETRY_VERSION=1.8.2 \
+    PIPX_VERSION=1.7.1 \
     DATA_DIRECTORY="/data" \
     OPT_DIRECTORY="/opt" \
     USER_NAME="admin" \
@@ -74,7 +75,7 @@ RUN python3 -m pip install --upgrade pip==${PIP_VERSION} \
         libncurses5-dev \
         libcurl4-openssl-dev \
     && rm -rf /var/lib/apt/lists/* \
-    && python3 -m pip install pipx \
+    && python3 -m pip install pipx==${PIPX_VERSION} \
     && pipx ensurepath \
     && pipx install poetry==$POETRY_VERSION \
     && pipx inject -f poetry poetry-plugin-export

@@ -54,7 +54,25 @@ Hotspot mutations in the MAF are then evaluated against several criteria:
 
 When these criteria are met, the mutation is considered a false-negative and new occurrences of the hotspot mutation are added to the MAF file. Conversely, in samples where an identified hotspot mutation fails to meet these criteria, it is considered a false positive variant and removed from the MAF.
 
+Instead of identifying hotspots by recurrence, a list of known hotspot variants can be supplied to `extract_hotspot_mutations` with `--hotspots`. This is a TSV file with the columns `Chromosome`, `Start_Position`, `Reference_Allele` and `Tumor_Seq_Allele2` (and optionally `End_Position`), using MAF conventions for positions and alleles (e.g. `-` for the ALT of a deletion). When given, it replaces the recurrence (`-m`) filter. A listed variant must be called in at least one sample of the MAF, as that call is used as the template for rescued variants; listed variants absent from the MAF are reported in a warning.
+
+```
+Chromosome	Start_Position	Reference_Allele	Tumor_Seq_Allele2
+B1	12345678	C	T
+D4	87654321	ACG	-
+```
+
 The tool also looks at calls at the cohort level. When the number of tumor-normal pairs flagged as false negatives for a variant is greater than 3, the variant is reclassified as a germline mutation and removed.
+
+For multi-nucleotide variants (DNP/TNP/ONP), read counts are taken from the limiting position, the one with the fewest ALT reads, so a sample carrying only one of the bases is not counted as carrying the whole variant. A sample with ALT reads at some positions of an MNP and none at others is reported as `PART_MATCH` and never added.
+
+A tumour gets at most one call per locus. When a hotspot list contains overlapping variants, such as an SNV and the DNP starting at the same position:
+
+- a sample whose MAF call is the overlapping variant is reported as `OVERLAPS_MAF_CALL` (in both `Var_in_MAF` and `Status`) instead of `FALSE_NEGATIVE`, and is not added;
+- a false negative overlapping an existing MAF call in the same tumour is not added;
+- of overlapping false negatives in the same tumour, only the longest variant (then the one with most ALT reads) is added.
+
+`mpileup_variant_filter` always writes the variant file; it contains only the header when there is nothing to add or remove, and `update_maf_variants` then returns the MAF unchanged.
 
 
 ## Table of Contents

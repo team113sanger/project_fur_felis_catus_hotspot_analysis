@@ -2,7 +2,7 @@ import typing as t
 import argparse
 import csv
 from pathlib import Path
-from typing import Union
+from typing import Dict, List, Optional, Union
 import warnings
 
 import pandas as pd
@@ -407,14 +407,27 @@ def _counstruct_variant_id(variant_row: pd.Series) -> str:
     return variant_id
 
 
+VARIANT_FILE_HEADER = "TUMOUR\tNORMAL\tHugo_Symbol\tChromosome\tStart_Position\tEnd_Position\tReference_Allele\tAlternate_Allele\tAction\n"
+
+
+def ensure_variant_file_header(variant_file: Path) -> None:
+    """
+    Create the variant file with only its header if it is missing or empty.
+
+    Downstream steps (update_maf_variants, workflow managers) expect the file to
+    exist even when no variant needs adding or removing; a header-only file means
+    "nothing to update". An existing non-empty file is left untouched.
+    """
+    if not variant_file.exists() or variant_file.stat().st_size == 0:
+        with open(variant_file, "w") as file:
+            file.write(VARIANT_FILE_HEADER)
+        LOGGER.debug(f"Created variant file {variant_file} with header.")
+
+
 def write_variants_to_variant_file(
     variant_row: pd.Series, tn_pairs: dict, add_to_maf: bool, variant_file: Path
 ) -> None:
-    if not variant_file.exists() or variant_file.stat().st_size == 0:
-        with open(variant_file, "w") as file:
-            header = "TUMOUR\tNORMAL\tHugo_Symbol\tChromosome\tStart_Position\tEnd_Position\tReference_Allele\tAlternate_Allele\tAction\n"
-            file.write(header)
-            LOGGER.debug(f"Created variant file {variant_file} with header.")
+    ensure_variant_file_header(variant_file)
 
     new_row = _construct_variant_file_row(variant_row, tn_pairs, add_to_maf)
 
@@ -484,7 +497,14 @@ def _is_germline_pair(
     )
 
     # 2) Check tumour status
-    tumour_ok_statuses = {"TRUE_NEGATIVE", "FALSE_NEGATIVE", "TRUE_POSITIVE"}
+    # OVERLAPS_MAF_CALL rows were reported as FALSE_NEGATIVE before that status
+    # existed; keep counting them so germline calls are unchanged.
+    tumour_ok_statuses = {
+        "TRUE_NEGATIVE",
+        "FALSE_NEGATIVE",
+        "TRUE_POSITIVE",
+        "OVERLAPS_MAF_CALL",
+    }
     tumour_ok = tumour_status in tumour_ok_statuses
 
     if normal_ok and tumour_ok:
@@ -711,9 +731,13 @@ def _process_single_variant(
     min_vaf: float,
     min_alt_tum_reads: int,
     min_alt_norm_reads: int,
-    variant_file: Path,
     tumour_samples: set,
-) -> bool:
+) -> Optional[pd.Series]:
+    """
+    Returns the tumour's mpileup row if the false negative meets the criteria
+    for addition to the MAF, otherwise None. Nothing is written here: candidates
+    are resolved against each other (see _resolve_overlapping_candidates) first.
+    """
     LOGGER.debug(
         f"Processing variant {variant['Hugo_Symbol']} at {variant['Chromosome']}:{variant['Start_Position']} "
         f"in {variant['Tumor_Sample_Barcode']} ..."
@@ -726,7 +750,7 @@ def _process_single_variant(
             f"at {variant['Chromosome']}:{variant['Start_Position']} "
             f"in {tumour_sample}."
         )
-        return False
+        return None
 
     normal_sample = _get_matched_normal(tumour_sample, tn_pairs)
 
@@ -771,23 +795,133 @@ def _process_single_variant(
             f"Tumour ALT reads {alt_count_tumour} >= {min_alt_tum_reads}, "
             f"Normal ALT reads {alt_count_normal} <= {min_alt_norm_reads}"
         )
-        LOGGER.info(
-            f"Adding FN variant to MAF: {variant['Hugo_Symbol']} at {variant['Chromosome']}:{variant['Start_Position']} "
-            f"in tumour {tumour_sample}."
-        )
-        write_variants_to_variant_file(
-            variant_row=tum_variant.iloc[0],
-            tn_pairs=tn_pairs,
-            add_to_maf=True,
-            variant_file=variant_file,
-        )
-        return True
+        return tum_variant.iloc[0]
     else:
         LOGGER.info(
             f"Variant {variant['Hugo_Symbol']} at {variant['Chromosome']}:{variant['Start_Position']} "
             f"in tumour {tumour_sample} NOT added (reasons: {', '.join(reasons)})."
         )
-        return False
+        return None
+
+
+def _describe_variant(row: pd.Series) -> str:
+    return (
+        f"{row['Hugo_Symbol']} {row['Chromosome']}:{row['Start_Position']}-{row['End_Position']} "
+        f"{row['Reference_Allele']}>{row['Tumour_Seq_Allele2']}"
+    )
+
+
+def _rows_overlap(row_a: pd.Series, row_b: pd.Series) -> bool:
+    """True if two variants are on the same chromosome and their positions intersect."""
+    return (
+        str(row_a["Chromosome"]) == str(row_b["Chromosome"])
+        and int(row_a["Start_Position"]) <= int(row_b["End_Position"])
+        and int(row_b["Start_Position"]) <= int(row_a["End_Position"])
+    )
+
+
+def _variant_span(row: pd.Series) -> int:
+    return int(row["End_Position"]) - int(row["Start_Position"]) + 1
+
+
+def _present_maf_rows(
+    mpileup_df: pd.DataFrame, germline_variant_ids: set
+) -> List[pd.Series]:
+    """
+    Rows for calls already in the MAF, excluding variants being removed as germline.
+    """
+    if "Var_in_MAF" not in mpileup_df.columns:
+        LOGGER.warning(
+            "mpileup file has no Var_in_MAF column: cannot check candidates "
+            "against existing MAF calls, only against each other."
+        )
+        return []
+    present_df = mpileup_df[mpileup_df["Var_in_MAF"] == "PRESENT_IN_MAF"]
+    return [
+        row
+        for _, row in present_df.iterrows()
+        if _counstruct_variant_id(row) not in germline_variant_ids
+    ]
+
+
+def _first_overlap(candidate: pd.Series, rows: List[pd.Series]) -> Optional[pd.Series]:
+    """First row for a different variant that overlaps the candidate, if any."""
+    candidate_id = _counstruct_variant_id(candidate)
+    for row in rows:
+        if _counstruct_variant_id(row) != candidate_id and _rows_overlap(
+            row, candidate
+        ):
+            return row
+    return None
+
+
+def _resolve_tumour_candidates(
+    tumour: str, candidates: List[pd.Series], maf_rows: List[pd.Series]
+) -> List[pd.Series]:
+    """
+    Resolves one tumour's candidates: drop any overlapping an existing MAF call,
+    then keep the longest (then best-supported) of any overlapping candidates.
+    """
+    ordered = sorted(
+        candidates,
+        key=lambda row: (_variant_span(row), row["Alt_Count"]),
+        reverse=True,
+    )
+    accepted: List[pd.Series] = []
+    for candidate in ordered:
+        maf_overlap = _first_overlap(candidate, maf_rows)
+        if maf_overlap is not None:
+            LOGGER.info(
+                f"Not adding {_describe_variant(candidate)} in tumour {tumour}: "
+                f"overlaps existing MAF call {_describe_variant(maf_overlap)}."
+            )
+            continue
+        preferred = _first_overlap(candidate, accepted)
+        if preferred is not None:
+            LOGGER.info(
+                f"Not adding {_describe_variant(candidate)} in tumour {tumour}: "
+                f"overlaps {_describe_variant(preferred)}, which is being added instead."
+            )
+            continue
+        accepted.append(candidate)
+    return accepted
+
+
+def _resolve_overlapping_candidates(
+    candidates: List[pd.Series],
+    mpileup_df: pd.DataFrame,
+    germline_variant_ids: set,
+) -> List[pd.Series]:
+    """
+    Keeps at most one call per tumour per locus among the false negatives to add.
+
+    A candidate is dropped when, in the same tumour:
+    1. the MAF already holds an overlapping call (a PRESENT_IN_MAF row for a
+       different variant that is not being removed as germline), or
+    2. another candidate overlaps it and was preferred: longer variants first
+       (a fully supported DNP over its constituent SNV), then more ALT reads.
+
+    This prevents e.g. adding a T>C SNV to a tumour that has, or is being given,
+    the TG>CT DNP starting at the same position.
+    """
+    if not candidates:
+        return []
+
+    present_rows = _present_maf_rows(mpileup_df, germline_variant_ids)
+
+    by_tumour: Dict[str, List[pd.Series]] = {}
+    for candidate in candidates:
+        by_tumour.setdefault(candidate["Tumor_Sample_Barcode"], []).append(candidate)
+
+    kept: List[pd.Series] = []
+    for tumour, tumour_candidates in by_tumour.items():
+        tumour_maf_rows = [
+            row for row in present_rows if row["Tumor_Sample_Barcode"] == tumour
+        ]
+        kept.extend(
+            _resolve_tumour_candidates(tumour, tumour_candidates, tumour_maf_rows)
+        )
+    return kept
 
 
 def _should_skip_variant(variant, germline_variant_ids):
@@ -812,22 +946,37 @@ def _process_variants(
     tumour_samples,
     germline_variant_ids,
 ):
-    variants_added = 0
+    candidates = []
     for _, variant in false_neg_df.iterrows():
         if _should_skip_variant(variant, germline_variant_ids):
             continue
-        if _process_single_variant(
+        candidate = _process_single_variant(
             variant=variant,
             mpileup_df=mpileup_df,
             tn_pairs=tn_pairs,
             min_vaf=min_vaf,
             min_alt_tum_reads=min_alt_tum_reads,
             min_alt_norm_reads=min_alt_norm_reads,
-            variant_file=variant_file,
             tumour_samples=tumour_samples,
-        ):
-            variants_added += 1
-    return variants_added
+        )
+        if candidate is not None:
+            candidates.append(candidate)
+
+    to_add = _resolve_overlapping_candidates(
+        candidates, mpileup_df, germline_variant_ids
+    )
+    for variant_row in to_add:
+        LOGGER.info(
+            f"Adding FN variant to MAF: {_describe_variant(variant_row)} "
+            f"in tumour {variant_row['Tumor_Sample_Barcode']}."
+        )
+        write_variants_to_variant_file(
+            variant_row=variant_row,
+            tn_pairs=tn_pairs,
+            add_to_maf=True,
+            variant_file=variant_file,
+        )
+    return len(to_add)
 
 
 def _process_fn_variants(
@@ -923,6 +1072,10 @@ def main(args: argparse.Namespace):
         f"min_vaf={min_vaf}, alt_tumour_reads={min_alt_tum_reads}, alt_normal_reads={min_alt_norm_reads}, "
         f"germline_tn_pairs={min_germline_tn_pairs}"
     )
+
+    # Always write the header, so a run with no variants to update still produces
+    # a (header-only) variant file for update_maf_variants to consume.
+    ensure_variant_file_header(variant_file)
 
     # Step 1: Process true positive variants for potential germline reclassification
     germline_variants = process_true_positives(
